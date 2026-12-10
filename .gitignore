@@ -1,0 +1,9 @@
+# Runtime files and secrets
+.env
+*.env
+*.pid
+strata-*.json
+!config/strata-qwen4.example.json
+strata-*.log
+__pycache__/
+*.pyc

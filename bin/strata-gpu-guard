@@ -1,0 +1,63 @@
+#!/usr/bin/python3 -I
+"""Refuse Strata lazy loading when every NVIDIA GPU is heavily occupied.
+
+This is intended for Strata's before_load hook with before_load_strict=true.
+A non-zero exit keeps the model asleep and turns the request into HTTP 503 so
+Magpie (or another router) can fall back to another provider.
+"""
+import csv
+import os
+import subprocess
+import sys
+
+MIN_PERCENT = float(os.environ.get("STRATA_GPU_GUARD_MIN_PERCENT", "90"))
+MIN_GPUS = int(os.environ.get("STRATA_GPU_GUARD_MIN_GPUS", "4"))
+QUERY = os.environ.get("STRATA_GPU_GUARD_QUERY", "/usr/bin/nvidia-smi")
+
+
+def main():
+    try:
+        result = subprocess.run(
+            [QUERY, "--query-gpu=index,memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"strata-gpu-guard: cannot inspect GPUs; refusing auto-wake: {exc}", file=sys.stderr)
+        return 1
+
+    cards = []
+    for row in csv.reader(result.stdout.splitlines()):
+        if len(row) < 3:
+            continue
+        try:
+            index = int(row[0])
+            used = float(row[1])
+            total = float(row[2])
+        except ValueError:
+            continue
+        if total > 0:
+            cards.append((index, used, total, used / total * 100))
+
+    if not cards:
+        print("strata-gpu-guard: no GPU data; refusing auto-wake", file=sys.stderr)
+        return 1
+
+    busy = [card for card in cards if card[3] >= MIN_PERCENT]
+    detail = ", ".join(f"GPU{index}={percent:.1f}%" for index, _used, _total, percent in cards)
+    if len(busy) >= MIN_GPUS:
+        print(
+            f"strata-gpu-guard: {len(busy)}/{len(cards)} GPUs at >= {MIN_PERCENT:g}% VRAM "
+            f"({detail}); keeping Strata asleep",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"strata-gpu-guard: GPU capacity available ({detail}); allowing auto-wake")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Control a local Strata server. Paths and port come from the environment.
+# smart: first request loads; N idle seconds unload. hold: always loaded.
+set -euo pipefail
+
+STRATA_DIR="${STRATA_DIR:-$HOME/Strata}"
+PY="${STRATA_PYTHON:-$STRATA_DIR/terminal/.venv/bin/python}"
+CONFIG="${STRATA_CONFIG:-$STRATA_DIR/strata-qwen4-35b-a3b-compact.json}"
+SERVICE="${STRATA_SERVICE:-strata.service}"
+PORT="${STRATA_PORT:-8090}"
+
+say()  { printf '%s\n' "$*"; }
+die()  { printf 'strata: %s\n' "$*" >&2; exit 1; }
+
+server_up() { curl -fsS -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"status"'; }
+model_loaded() { curl -fsS -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"loaded": *true'; }
+
+set_mode() { # $1 = lazy (true/false), $2 = idle seconds
+  "$PY" -I - "$CONFIG" "$1" "$2" <<'PY'
+import json, os, sys, tempfile
+from pathlib import Path
+p = Path(sys.argv[1])
+cfg = json.loads(p.read_text(encoding="utf-8"))
+cfg["lazy_load"] = sys.argv[2] == "true"
+cfg["idle_unload_s"] = int(sys.argv[3])
+cfg["open_browser"] = False
+fd, tmp = tempfile.mkstemp(prefix=".strata-mode-", dir=p.parent)
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=1)
+        f.write("\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+}
+
+wait_ready() {
+  local i=0
+  while [ "$i" -lt 90 ]; do
+    server_up && return 0
+    sleep 1
+    i=$((i + 1))
+  done
+  die "server did not start; check: strata logs 80"
+}
+
+start() {
+  if server_up; then say "already running (http://127.0.0.1:$PORT)"; status; return 0; fi
+  set_mode true 1800
+  systemctl --user start "$SERVICE"
+  wait_ready
+  say "ready (lazy: first request loads the model)"
+  status
+}
+
+stop() {
+  systemctl --user stop "$SERVICE"
+  say "stopped."
+}
+
+status() {
+  local health
+  health="$(curl -fsS -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null || true)"
+  if [ -z "$health" ]; then
+    if systemctl --user is-active --quiet "$SERVICE"; then
+      say "service starting; model not loaded yet."
+    else
+      say "not running."
+    fi
+    return 0
+  fi
+  say "running (http://127.0.0.1:$PORT)"
+  say "$health"
+  if model_loaded; then say "model: loaded"; else say "model: unloaded (sleeping; first request wakes it)"; fi
+  "$PY" -I - "$CONFIG" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+idle = cfg.get("idle_unload_s") or 0
+say = print
+say("mode:   " + ("always loaded" if not cfg.get("lazy_load") and not idle else f"smart (unload after {idle:g}s idle)"))
+say("model:  " + str(cfg.get("model_name")))
+say("gpu:    " + str(cfg.get("gpu", "engine default")))
+hook = cfg.get("before_load")
+say("guard:  " + (str(hook) if hook else "none"))
+PY
+  say "webui:  http://127.0.0.1:$PORT/"
+  say "api:    http://127.0.0.1:$PORT/v1"
+  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader 2>/dev/null | sed 's/^/vram:  /'
+}
+
+smart() {
+  local secs="${1:-1800}"
+  case "$secs" in ''|*[!0-9]*) die "idle seconds must be a number (got: $secs)";; esac
+  [ "$secs" -ge 60 ] || die "idle seconds must be >= 60"
+  systemctl --user stop "$SERVICE"
+  set_mode true "$secs"
+  say "smart mode: first request loads; ${secs}s idle unloads"
+  systemctl --user start "$SERVICE"
+  wait_ready
+  status
+}
+
+hold() {
+  systemctl --user stop "$SERVICE"
+  set_mode false 0
+  say "hold mode: always loaded"
+  systemctl --user start "$SERVICE"
+  wait_ready
+  status
+}
+
+model_post() { # $1 = /load or /unload
+  local key="${STRATA_API_KEY:-}"
+  if [ -z "$key" ] && [ -f "$STRATA_DIR/.strata-cli.env" ]; then
+    key="$(sed -n 's/^API_KEY=//p' "$STRATA_DIR/.strata-cli.env")"
+  fi
+  [ -n "$key" ] || die "set STRATA_API_KEY or create $STRATA_DIR/.strata-cli.env"
+  server_up || die "server not running"
+  curl -fsS -m 30 -X POST "http://127.0.0.1:$PORT$1" -H "Authorization: Bearer $key" || true
+  say ""
+  status
+}
+
+logs() {
+  if [ "${1:-}" = "-f" ]; then tail -n 60 -f "$STRATA_DIR/strata-qwen4-35b-a3b-compact.log"; else tail -n "${1:-60}" "$STRATA_DIR/strata-qwen4-35b-a3b-compact.log"; fi
+}
+
+case "${1:-}" in
+  start)   start ;;
+  stop)    stop ;;
+  restart) stop; start ;;
+  status)  status ;;
+  logs)    shift; logs "${1:-}" ;;
+  key)
+    if [ -n "${STRATA_API_KEY:-}" ]; then say "$STRATA_API_KEY";
+    elif [ -f "$STRATA_DIR/.strata-cli.env" ]; then sed -n 's/^API_KEY=//p' "$STRATA_DIR/.strata-cli.env";
+    else die "set STRATA_API_KEY or create $STRATA_DIR/.strata-cli.env"; fi ;;
+  smart)   shift; smart "${1:-}" ;;
+  hold)    hold ;;
+  load)    model_post /load ;;
+  unload)  model_post /unload ;;
+  *) say "usage: strata {start|stop|restart|status|logs [N|-f]|key|smart [idle-seconds]|hold|load|unload}"
+     say "  smart [N]  load on first request, unload after N idle seconds (default 1800)"
+     say "  hold       keep the model loaded"
+     say "  load/unload  load or unload immediately via the API" ;;
+esac

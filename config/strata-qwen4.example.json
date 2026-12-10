@@ -1,0 +1,31 @@
+{
+ "exe": "component:strata-q4-lite/strata-q4-lite",
+ "args": [
+  "--model",
+  "__DATA_DIR__/models/qwen4-35b-a3b/Qwen4-35B-A3B-Compact.strata",
+  "--ple-gguf",
+  "__DATA_DIR__/models/qwen4-35b-a3b/Qwen4-35B-A3B-PLE-Q4.gguf",
+  "--max-ctx",
+  "32768"
+ ],
+ "cwd": "__STRATA_DIR__/terminal",
+ "tokenizer": "__DATA_DIR__/packs/qwen4-35b-a3b-compact/tokenizer",
+ "model_name": "qwen4-35b-a3b-compact",
+ "arch": "qwen4exp_q4_lite",
+ "log": "__STRATA_DIR__/strata-qwen4-35b-a3b-compact.log",
+ "lib_dirs": [],
+ "port": 8090,
+ "host": "0.0.0.0",
+ "gpu": 0,
+ "gpus_asked": true,
+ "aliases": [
+  "qwen4:35b"
+ ],
+ "lazy_load": true,
+ "idle_unload_s": 1800,
+ "open_browser": false,
+ "before_load": "__HOME__/.local/bin/strata-gpu-guard",
+ "before_load_strict": true,
+ "before_load_ignore_failure": false,
+ "before_load_timeout_s": 15
+}

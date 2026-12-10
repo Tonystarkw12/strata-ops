@@ -1,0 +1,18 @@
+[Unit]
+Description=Strata WebUI/API (Qwen4-35B-A3B Compact, port __PORT__)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__STRATA_DIR__/terminal
+Environment=STRATA_DIR=__STRATA_DIR__
+EnvironmentFile=-__STRATA_DIR__/.strata-systemd.env
+Environment=LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/local/cuda-13.0/targets/x86_64-linux/lib
+ExecStart=__STRATA_DIR__/terminal/.venv/bin/python serve/server.py --engine strata --config __STRATA_DIR__/strata-qwen4-35b-a3b-compact.json --host 0.0.0.0 --port __PORT__
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:__STRATA_DIR__/strata-systemd.log
+StandardError=append:__STRATA_DIR__/strata-systemd.log
+
+[Install]
+WantedBy=default.target
